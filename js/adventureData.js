@@ -54,6 +54,7 @@ export const STAGE = {
     { kind: 'bat', x: 1150, y: 236 },
     { kind: 'snake', x: 1720, y: 362 },
     { kind: 'snail', x: 2260, y: 366 },
+    { kind: 'snake', x: 2640, y: 362 },
     { kind: 'frog', x: 2900, y: 364 },
     { kind: 'bat', x: 3180, y: 210 },
     { kind: 'snake', x: 3600, y: 362 },

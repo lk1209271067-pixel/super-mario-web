@@ -1,7 +1,7 @@
 {
   "name": "super-mario-web",
   "version": "0.2.0",
-  "description": "网页版超级玛丽：三关流程（经典 1-1 / 魂斗罗式 Jungle Assault / 冒险岛），原生 JS + Canvas，零依赖零构建",
+  "description": "网页版超级玛丽：五关流程（经典 1-1 / 魂斗罗式 Jungle Assault / 冒险岛 / 马戏团 / 热血物语），原生 JS + Canvas，零依赖零构建",
   "type": "module",
   "engines": {
     "node": ">=20"

@@ -9,10 +9,23 @@ import { Camera } from './camera.js';
 import { overlap } from './physics.js';
 import { ContraStage } from './contra.js';
 import { AdventureStage } from './adventure.js';
-import { Transition, IslandTransition } from './transition.js';
+import { CircusStage } from './circus.js';
+import { BrawlStage } from './brawl.js';
+import { Transition, IslandTransition, CircusTransition, BrawlTransition } from './transition.js';
 import {
   SPRITES, drawSprite, drawGround, drawBrick, drawQuestion, drawUsed, drawHard, drawCoin,
 } from './sprites.js';
+
+export function parseDebugOptions(search = '', hostname = '') {
+  if (!['localhost', '127.0.0.1', '[::1]'].includes(hostname)) return { stage: '1', godMode: false };
+  const params = new URLSearchParams(search);
+  const requestedStage = params.get('stage');
+  const valid = ['2', '3', '4', '5'].includes(requestedStage);
+  return {
+    stage: valid ? requestedStage : '1',
+    godMode: params.get('god') === '1',
+  };
+}
 
 export class Game {
   constructor(ctx, input) {
@@ -30,8 +43,12 @@ export class Game {
     this.mode = 'mario';
     this.contra = null;
     this.adventure = null;
+    this.circus = null;
+    this.brawl = null;
     this.transition = null;
     this.islandTransition = null;
+    this.circusTransition = null;
+    this.brawlTransition = null;
     this.loadLevel();
   }
 
@@ -64,6 +81,28 @@ export class Game {
   startAdventure(carry = null) {
     this.adventure = new AdventureStage(carry || { score: this.score, lives: this.lives, godMode: this.godMode });
     this.mode = 'adventure';
+  }
+
+  // 第三关 → 第四关（马戏团）：岛屿落幕、帐篷升起的换装过渡
+  startCircusTransition(carry) {
+    this.circusTransition = new CircusTransition(carry);
+    this.mode = 'bigtop';
+  }
+
+  startCircus(carry = null) {
+    this.circus = new CircusStage(carry || { score: this.score, lives: this.lives, godMode: this.godMode });
+    this.mode = 'circus';
+  }
+
+  // 第四关 → 第五关（热血物语）：马戏散场、夜色街区亮起的换装过渡
+  startBrawlTransition(carry) {
+    this.brawlTransition = new BrawlTransition(carry);
+    this.mode = 'street';
+  }
+
+  startBrawl(carry = null) {
+    this.brawl = new BrawlStage(carry || { score: this.score, lives: this.lives, godMode: this.godMode });
+    this.mode = 'brawl';
   }
 
   drawFlyingMario(ctx, armed) {
@@ -168,13 +207,71 @@ export class Game {
       this.input.postUpdate();
       return;
     }
+    if (this.mode === 'bigtop') {
+      this.circusTransition.update(this.input);
+      if (this.circusTransition.done) this.startCircus(this.circusTransition.handoff);
+      this.input.postUpdate();
+      return;
+    }
+    if (this.mode === 'circus') {
+      this.circus.godMode = this.godMode;
+      this.circus.update(this.input);
+      if (this.circus.state === 'ending') {
+        if (this.input.restartPressed) {
+          this.resetAll();
+          return;
+        }
+        // 谢幕后自动前往热血物语，按 W 可提前继续
+        const wait = this.circus.stateT;
+        if ((wait > 95 && this.input.jumpPressed) || wait > 360) {
+          this.startBrawlTransition({
+            score: this.circus.score,
+            lives: this.circus.hp,
+            godMode: this.godMode,
+          });
+          this.input.postUpdate();
+          return;
+        }
+      }
+      this.input.postUpdate();
+      return;
+    }
+    if (this.mode === 'street') {
+      this.brawlTransition.update(this.input);
+      if (this.brawlTransition.done) this.startBrawl(this.brawlTransition.handoff);
+      this.input.postUpdate();
+      return;
+    }
+    if (this.mode === 'brawl') {
+      this.brawl.godMode = this.godMode;
+      this.brawl.update(this.input);
+      // 第五关为终章：谢幕界面按 R 回到第一关
+      if (this.brawl.state === 'ending' && this.input.restartPressed) {
+        this.resetAll();
+        return;
+      }
+      this.input.postUpdate();
+      return;
+    }
     if (this.mode === 'adventure') {
       this.adventure.godMode = this.godMode;
       this.adventure.update(this.input);
-      // 通关结算界面按 R 回到第一关
-      if (this.adventure.state === 'ending' && this.input.restartPressed) {
-        this.resetAll();
-        return;
+      if (this.adventure.state === 'ending') {
+        if (this.input.restartPressed) {
+          this.resetAll();
+          return;
+        }
+        // 闭幕提示停留片刻后自动前往马戏团，按 W 可提前继续
+        const wait = this.adventure.stateT;
+        if ((wait > 95 && this.input.jumpPressed) || wait > 360) {
+          this.startCircusTransition({
+            score: this.adventure.score,
+            lives: this.adventure.hp,
+            godMode: this.godMode,
+          });
+          this.input.postUpdate();
+          return;
+        }
       }
       this.input.postUpdate();
       return;
@@ -185,7 +282,7 @@ export class Game {
       if (this.contra.exitReady) {
         this.startIslandTransition({
           score: this.contra.score,
-          lives: Math.max(1, this.contra.player.hp),
+          lives: this.contra.spareLives,
           weapon: this.contra.player.weapon,
           godMode: this.godMode,
         });
@@ -295,6 +392,10 @@ export class Game {
     const ctx = this.ctx;
     if (this.mode === 'transition') { this.transition.render(ctx, (c, armed) => this.drawFlyingMario(c, armed)); return; }
     if (this.mode === 'island') { this.islandTransition.render(ctx); return; }
+    if (this.mode === 'bigtop') { this.circusTransition.render(ctx); return; }
+    if (this.mode === 'circus') { this.circus.render(ctx); return; }
+    if (this.mode === 'street') { this.brawlTransition.render(ctx); return; }
+    if (this.mode === 'brawl') { this.brawl.render(ctx); return; }
     if (this.mode === 'adventure') { this.adventure.render(ctx); return; }
     if (this.mode === 'contra') { this.contra.render(ctx); return; }
     const camX = this.camera.x;
@@ -450,7 +551,7 @@ export class Game {
     ctx.fillText('COINS x' + String(this.coins).padStart(2, '0'), 220, 20);
     ctx.fillText('WORLD 1-1', 380, 20);
     ctx.fillText('TIME ' + Math.max(0, this.time), 520, 20);
-    ctx.fillText('LIVES x' + this.lives, 660, 20);
+    ctx.fillText('备用命 ×' + Math.max(0, this.lives), 660, 20);
   }
 
   renderOverlays(ctx) {

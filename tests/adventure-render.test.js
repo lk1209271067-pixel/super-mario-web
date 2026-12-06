@@ -5,13 +5,14 @@ import assert from 'node:assert/strict';
 
 function fakeContext() {
   const gradient = { addColorStop() {} };
-  const target = { canvas: { width: 768, height: 448 } };
+  const target = { canvas: { width: 768, height: 448 }, texts: [] };
   return new Proxy(target, {
     get(t, key) {
       if (typeof key === 'symbol') return undefined;
       if (key in t) return t[key];
       if (key === 'createLinearGradient' || key === 'createRadialGradient') return () => gradient;
-      if (key === 'measureText') return () => ({ width: 10 });
+      if (key === 'measureText') return (value) => ({ width: String(value).length * 8 });
+      if (key === 'fillText') return (value, x, y) => t.texts.push({ value: String(value), x, y, align: t.textAlign || 'left' });
       return () => {};
     },
     set(t, key, value) {
@@ -53,6 +54,27 @@ test('every adventure state renders without throwing', () => {
   }
 });
 
+test('every adventure state exposes its expected on-screen cue', () => {
+  const expected = {
+    intro: 'ADVENTURE ISLAND',
+    play: 'STAGE 3',
+    dying: '生命 -1',
+    cleared: 'STAGE CLEAR',
+    gameover: 'GAME OVER',
+    ending: 'ISLAND CLEARED',
+  };
+  for (const [state, cue] of Object.entries(expected)) {
+    const stage = build();
+    stage.state = state;
+    stage.stateT = 40;
+    stage.clearBonus = 1200;
+    stage.banner = null;
+    const ctx = fakeContext();
+    stage.render(ctx);
+    assert.ok(ctx.texts.some((entry) => entry.value === cue), `state=${state} 缺少提示 ${cue}`);
+  }
+});
+
 test('gameplay art renders with weapons, drops, boss and status effects on screen', () => {
   const ctx = fakeContext();
   const stage = build();
@@ -68,6 +90,50 @@ test('gameplay art renders with weapons, drops, boss and status effects on scree
     stage.drops.push({ kind, x: 260, y: 300, w: 24, h: 24, vy: 0, t: 0, landed: true });
   }
   assert.doesNotThrow(() => stage.render(ctx));
+});
+
+test('HUD keeps every gameplay state readable inside the 768px canvas', () => {
+  const variants = [
+    { name: 'normal', apply() {} },
+    { name: 'low vitality', apply(stage) { stage.player.vital = 2.5; } },
+    { name: 'board and fairy', apply(stage) { stage.player.board = true; stage.player.fairy = 360; } },
+    { name: 'boss phase three', apply(stage) { stage.boss.active = true; stage.boss.phase = 3; stage.boss.hp = 10; } },
+    { name: 'cleared', apply(stage) { stage.state = 'cleared'; } },
+  ];
+
+  for (const variant of variants) {
+    const stage = build();
+    stage.state = 'play';
+    stage.banner = null;
+    variant.apply(stage);
+    const ctx = fakeContext();
+    assert.doesNotThrow(() => stage.drawHUD(ctx), variant.name);
+    const labels = ctx.texts.map((entry) => entry.value);
+    for (const required of ['SCORE 000000', 'STAGE 3', 'LIFE', 'WEAPON', 'VITAL']) {
+      assert.ok(labels.includes(required), `${variant.name}: 缺少 ${required}`);
+    }
+    for (const entry of ctx.texts) {
+      assert.ok(entry.x >= 0 && entry.x <= 768, `${variant.name}: ${entry.value} 横向越界`);
+      assert.ok(entry.y >= 0 && entry.y <= 448, `${variant.name}: ${entry.value} 纵向越界`);
+    }
+  }
+
+  const low = build();
+  low.player.vital = 2;
+  const lowCtx = fakeContext();
+  low.drawHUD(lowCtx);
+  assert.ok(lowCtx.texts.some((entry) => entry.value === 'LOW'));
+
+  const status = build();
+  status.player.board = true;
+  status.player.fairy = 360;
+  status.boss.active = true;
+  status.boss.phase = 3;
+  const statusCtx = fakeContext();
+  status.drawHUD(statusCtx);
+  assert.ok(statusCtx.texts.some((entry) => entry.value.includes('BOARD')));
+  assert.ok(statusCtx.texts.some((entry) => entry.value.includes('FAIRY 6s')));
+  assert.ok(statusCtx.texts.some((entry) => entry.value === 'WITCH DOCTOR  PHASE 3'));
 });
 
 test('the game shell boots into stage three and plays the stage two handover', () => {
