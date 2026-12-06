@@ -52,6 +52,9 @@ export class AdventureStage {
     this.stateT = 0;
     this.checkpointX = 60;
     this.banner = null;
+    this.screenFlash = 0;
+    this.screenFlashColor = '#fff';
+    this.deathReason = null;
     this.buildStage();
   }
 
@@ -96,6 +99,10 @@ export class AdventureStage {
       t: Math.random() * 60, vy: 0, flash: 0, hopCd: 60 + Math.random() * 40,
     };
     if (e.y > FLOOR - 40) en.y = FLOOR - h;
+    if (e.kind === 'frog') {
+      en.vx = 0;
+      en.onGround = true;
+    }
     if (e.kind === 'bat') {
       en.minX = Math.max(40, e.x - 120);
       en.maxX = Math.min(this.worldWidth - 40, e.x + 120);
@@ -130,6 +137,7 @@ export class AdventureStage {
   update(input) {
     this.frame++;
     if (this.shake > 0) this.shake--;
+    if (this.screenFlash > 0) this.screenFlash--;
     if (this.banner) {
       this.banner.t++;
       if (this.banner.t > this.banner.life) this.banner = null;
@@ -150,7 +158,10 @@ export class AdventureStage {
       }
       return;
     }
-    if (this.state === 'ending') return;
+    if (this.state === 'ending') {
+      this.stateT++;
+      return;
+    }
 
     if (this.state === 'cleared') {
       this.stateT++;
@@ -382,6 +393,7 @@ export class AdventureStage {
         break;
     }
     this.spark(p.x + p.w / 2, p.y, '#8cff66', 12);
+    this.flash('#dffff0', 8);
   }
 
   updateFruits() {
@@ -414,7 +426,7 @@ export class AdventureStage {
         if (e.x > e.maxX) { e.x = e.maxX; e.dir = -1; }
         e.y = e.baseY + Math.sin(e.t * 0.05) * 16;
       } else if (e.kind === 'frog') {
-        if (e.onGround !== false) {
+        if (e.onGround) {
           e.hopCd--;
           if (e.hopCd <= 0) {
             e.hopCd = 80 + Math.random() * 40;
@@ -506,6 +518,7 @@ export class AdventureStage {
       this.checkpointX = c.x;
       this.banner = { text: 'CHECKPOINT', sub: '复活点已记录', t: 0, life: 70 };
       this.spark(c.x + 15, c.y + 10, '#7dff95', 14);
+      this.flash('#baffc8', 8);
     }
   }
 
@@ -521,6 +534,7 @@ export class AdventureStage {
     this.clearBonus = bonus;
     this.banner = null;
     this.spark(this.goalX, FLOOR - 40, '#ffd166', 24);
+    this.flash('#fff0a8', 18);
   }
 
   // ---------------- Boss ----------------
@@ -536,7 +550,19 @@ export class AdventureStage {
     }
     b.t++;
     if (b.flash > 0) b.flash--;
-    b.phase = b.hp > b.maxHp * 0.66 ? 1 : b.hp > b.maxHp * 0.33 ? 2 : 3;
+    const nextPhase = b.hp > b.maxHp * 0.66 ? 1 : b.hp > b.maxHp * 0.33 ? 2 : 3;
+    if (nextPhase !== b.phase) {
+      b.phase = nextPhase;
+      this.banner = {
+        text: `WITCH DOCTOR · PHASE ${b.phase}`,
+        sub: b.phase === 2 ? '弹幕加速' : '最终面具',
+        t: 0,
+        life: 72,
+      };
+      this.shake = 6;
+      this.flash(b.phase === 3 ? '#d98cff' : '#ffb06a', 10);
+      this.spark(b.x + b.w / 2, b.y + 26, b.phase === 3 ? '#df5cff' : '#ef7b45', 20);
+    }
 
     // 左右跳动
     b.vy = Math.min(9, b.vy + 0.42);
@@ -603,6 +629,8 @@ export class AdventureStage {
         this.spark(b.x + Math.random() * b.w, b.y + Math.random() * b.h, i % 2 ? '#ff6b35' : '#ffe66d', 1);
       }
       this.banner = { text: '巫医被击败', sub: '终点旗已开启', t: 0, life: 120 };
+      this.shake = 14;
+      this.flash('#fff0a8', 18);
     }
   }
 
@@ -620,12 +648,25 @@ export class AdventureStage {
       return;
     }
     p.dead = true;
+    this.deathReason = reason;
     p.vy = -6;
     p.vx = 0;
     this.state = 'dying';
     this.stateT = 0;
     this.shake = 8;
     this.spark(p.x + p.w / 2, p.y + p.h / 2, '#ff4747', 18);
+    const reasonText = reason === 'water' ? '落入深水' : reason === 'exhausted' ? '体力耗尽' : '受到撞击';
+    this.banner = { text: reasonText, sub: '准备从最近检查点出发', t: 0, life: 66 };
+    this.flash('#ff5a5a', 12);
+  }
+
+  needsCheckpointAxe() {
+    if (this.boss.dead || !this.checkpoints.some((c) => c.x === this.checkpointX)) return false;
+    // Only supplies on the forward retry route count; older eggs/drops may be several pits away.
+    const attackAhead = (item, kind) => item.x + item.w > this.checkpointX &&
+      (kind === 'axe' || kind === 'fire' || kind === 'fairy');
+    return !this.eggs.some((e) => e.alive && attackAhead(e, e.content)) &&
+      !this.drops.some((d) => !d.dead && attackAhead(d, d.kind));
   }
 
   respawn() {
@@ -642,13 +683,23 @@ export class AdventureStage {
     p.dead = false;
     p.invuln = 100;
     p.vital = VITAL_MAX;
-    // 原作规则：死亡后失去武器、滑板与妖精
-    p.weapon = null;
+    // Clear the old loadout; a stranded checkpoint retry gets only a basic axe (no pickup score).
+    const recoveryAxe = this.needsCheckpointAxe();
+    p.weapon = recoveryAxe ? 'axe' : null;
     p.board = false;
     p.fairy = 0;
     this.weapons = [];
     this.state = 'play';
     this.stateT = 0;
+    this.deathReason = null;
+    const supply = recoveryAxe ? ` · 补给：${EGG_ITEMS.axe.label}` : '';
+    this.banner = { text: '重新出发', sub: `剩余生命 ${Math.max(0, this.hp)}${supply}`, t: 0, life: 54 };
+    this.flash('#ffffff', 6);
+  }
+
+  flash(color, frames) {
+    this.screenFlashColor = color;
+    this.screenFlash = Math.max(this.screenFlash, frames);
   }
 
   spark(x, y, color, n) {
@@ -697,28 +748,52 @@ export class AdventureStage {
     ctx.restore();
     this.drawHUD(ctx);
     this.drawOverlay(ctx);
+    this.drawScreenFlash(ctx);
     ctx.restore();
   }
 
   drawSky(ctx) {
     const g = ctx.createLinearGradient(0, 0, 0, VIEW_H);
-    g.addColorStop(0, '#67c8f5');
-    g.addColorStop(0.6, '#a8e4ff');
-    g.addColorStop(1, '#f5e4a8');
+    g.addColorStop(0, '#55b7e6');
+    g.addColorStop(0.58, '#a3dded');
+    g.addColorStop(1, '#f4d891');
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, VIEW_W, VIEW_H);
 
+    // 像素太阳和横向云带，保持 8-bit 的硬边轮廓。
+    ctx.fillStyle = '#ffe57a';
+    ctx.fillRect(612, 74, 48, 48);
+    ctx.fillStyle = '#fff2a8';
+    ctx.fillRect(620, 66, 32, 64);
+    ctx.fillRect(604, 82, 64, 32);
+    ctx.fillStyle = 'rgba(255,255,255,.62)';
+    for (let i = 0; i < 5; i++) {
+      const x = ((i * 197 - this.cameraX * 0.12) % 980 + 980) % 980 - 80;
+      const y = 66 + (i % 3) * 46;
+      ctx.fillRect(x, y, 68, 8);
+      ctx.fillRect(x + 12, y - 8, 38, 8);
+    }
+
     // 海平面
     const sea = ctx.createLinearGradient(0, 300, 0, 382);
-    sea.addColorStop(0, '#2f7fb8');
-    sea.addColorStop(1, '#63c4da');
+    sea.addColorStop(0, '#287dad');
+    sea.addColorStop(1, '#58c7d8');
     ctx.fillStyle = sea;
     ctx.fillRect(0, 300, VIEW_W, 82);
-    ctx.fillStyle = 'rgba(255,255,255,.45)';
+    // 远岛剪影形成中景，海面亮线形成近景。
+    const islandOff = this.cameraX * 0.16;
+    ctx.fillStyle = '#3c8452';
+    for (let i = -1; i < 6; i++) {
+      const x = i * 260 - (islandOff % 260);
+      ctx.fillRect(x, 284, 150, 18);
+      ctx.fillRect(x + 24, 270, 92, 14);
+      ctx.fillRect(x + 50, 260, 42, 10);
+    }
+    ctx.fillStyle = 'rgba(255,255,255,.48)';
     for (let i = 0; i < 24; i++) {
       const x = ((i * 83 - this.cameraX * 0.3) % 780 + 780) % 780;
       const y = 308 + (i % 4) * 16;
-      ctx.fillRect(x, y, 22, 2);
+      ctx.fillRect(x, y, 22 + (i % 3) * 8, 2);
     }
 
     // 椰树剪影（视差 0.2）
@@ -745,13 +820,19 @@ export class AdventureStage {
   }
 
   drawGround(ctx) {
-    ctx.fillStyle = '#d9b877';
+    ctx.fillStyle = '#d7ad63';
     ctx.fillRect(0, FLOOR, this.worldWidth, VIEW_H - FLOOR);
-    ctx.fillStyle = '#8fd44f';
+    ctx.fillStyle = '#55a943';
     ctx.fillRect(0, FLOOR, this.worldWidth, 8);
+    ctx.fillStyle = '#b47b3d';
+    ctx.fillRect(0, FLOOR + 8, this.worldWidth, 4);
     for (let x = 0; x < this.worldWidth; x += 40) {
-      ctx.fillStyle = 'rgba(160,120,60,.35)';
+      ctx.fillStyle = '#b88a4d';
       ctx.fillRect(x + 6, FLOOR + 18, 16, 4);
+      ctx.fillStyle = '#ecd08c';
+      ctx.fillRect(x + 28, FLOOR + 34, 7, 3);
+      ctx.fillStyle = '#2f7d3e';
+      ctx.fillRect(x + 2, FLOOR - 4 - (x % 3), 3, 5);
     }
     // 水沟：深水 + 岸边浪花，避免与远景海面混淆
     for (const pit of this.pits) {
@@ -776,25 +857,34 @@ export class AdventureStage {
 
   drawPlatforms(ctx) {
     for (const p of this.platforms) {
-      ctx.fillStyle = '#a86e35';
+      ctx.fillStyle = '#75472d';
       ctx.fillRect(p.x, p.y, p.w, p.h);
-      ctx.fillStyle = '#c98f4e';
+      ctx.fillStyle = '#d09a4d';
       ctx.fillRect(p.x, p.y, p.w, 4);
-      ctx.fillStyle = 'rgba(0,0,0,.25)';
-      for (let x = p.x + 8; x < p.x + p.w - 6; x += 22) ctx.fillRect(x, p.y + 7, 12, 3);
+      ctx.fillStyle = '#3f8d3f';
+      for (let x = p.x + 2; x < p.x + p.w - 2; x += 9) ctx.fillRect(x, p.y - 3 - ((x / 9) % 2), 5, 4);
+      ctx.fillStyle = '#4c2f25';
+      for (let x = p.x + 8; x < p.x + p.w - 6; x += 22) ctx.fillRect(x, p.y + 8, 12, 3);
     }
   }
 
   drawCheckpoints(ctx) {
     for (const c of this.checkpoints) {
+      const wave = Math.round(Math.sin(this.frame * 0.16 + c.x * 0.01) * 3);
       ctx.fillStyle = '#6b4a2b';
       ctx.fillRect(c.x + 12, c.y, 5, c.h);
+      ctx.fillStyle = '#f2df9d';
+      ctx.fillRect(c.x + 13, c.y, 2, c.h);
       ctx.fillStyle = c.taken ? '#7dff95' : '#e0e0e0';
       ctx.beginPath();
       ctx.moveTo(c.x + 17, c.y + 4);
-      ctx.lineTo(c.x + 17 + 26, c.y + 14);
+      ctx.lineTo(c.x + 43 + wave, c.y + 14);
       ctx.lineTo(c.x + 17, c.y + 24);
       ctx.fill();
+      if (c.taken) {
+        ctx.fillStyle = '#eaffef';
+        ctx.fillRect(c.x + 22, c.y + 11, 8, 3);
+      }
     }
   }
 
@@ -807,6 +897,9 @@ export class AdventureStage {
     ctx.arc(x + 3, FLOOR - 100, 6, 0, Math.PI * 2);
     ctx.fill();
     if (this.goalOpen) {
+      const glow = 10 + Math.round(Math.sin(this.frame * 0.12) * 3);
+      ctx.fillStyle = 'rgba(255,224,102,.22)';
+      ctx.fillRect(x - glow, FLOOR - 112, glow * 2 + 6, 112);
       ctx.fillStyle = '#ff5252';
       ctx.beginPath();
       ctx.moveTo(x + 6, FLOOR - 92);
@@ -828,12 +921,33 @@ export class AdventureStage {
       if (!f.alive) continue;
       const info = FRUITS[f.kind] || FRUITS.apple;
       const y = f.y + Math.sin(f.t) * 4;
+      const x = f.x;
       ctx.fillStyle = info.color;
-      ctx.beginPath();
-      ctx.arc(f.x + 10, y + 10, 9, 0, Math.PI * 2);
-      ctx.fill();
+      if (f.kind === 'banana') {
+        ctx.fillRect(x + 3, y + 6, 5, 11);
+        ctx.fillRect(x + 7, y + 11, 10, 6);
+        ctx.fillStyle = '#8a6a1f';
+        ctx.fillRect(x + 15, y + 8, 3, 4);
+      } else if (f.kind === 'carrot') {
+        ctx.fillRect(x + 7, y + 6, 8, 11);
+        ctx.fillRect(x + 9, y + 17, 4, 3);
+      } else if (f.kind === 'pineapple') {
+        ctx.fillRect(x + 4, y + 6, 13, 14);
+        ctx.fillStyle = '#b88716';
+        ctx.fillRect(x + 7, y + 9, 3, 3);
+        ctx.fillRect(x + 12, y + 14, 3, 3);
+      } else {
+        ctx.fillRect(x + 3, y + 6, 14, 12);
+        ctx.fillRect(x + 6, y + 3, 8, 17);
+        if (f.kind === 'tomato') {
+          ctx.fillStyle = '#ff7767';
+          ctx.fillRect(x + 6, y + 8, 3, 3);
+        }
+      }
       ctx.fillStyle = info.leaf;
-      ctx.fillRect(f.x + 9, y - 1, 6, 5);
+      ctx.fillRect(x + 8, y, 4, 6);
+      ctx.fillRect(x + 4, y + 2, 5, 3);
+      ctx.fillRect(x + 12, y + 2, 5, 3);
     }
   }
 
@@ -850,6 +964,10 @@ export class AdventureStage {
       ctx.beginPath();
       ctx.ellipse(x + 15, y + 17, 6, 11, 0, 0, Math.PI * 2);
       ctx.fill();
+      ctx.fillStyle = '#d6b76f';
+      ctx.fillRect(x + 5, y + 12, 3, 3);
+      ctx.fillRect(x + 15, y + 6, 4, 3);
+      ctx.fillRect(x + 14, y + 21, 3, 3);
       if (e.cracked > 0) {
         ctx.strokeStyle = '#7a6a52';
         ctx.lineWidth = 2;
@@ -922,6 +1040,8 @@ export class AdventureStage {
   drawEnemies(ctx) {
     for (const e of this.enemies) {
       if (!e.alive) continue;
+      ctx.fillStyle = 'rgba(4,22,25,.24)';
+      ctx.fillRect(e.x + 2, e.y + e.h - 2, e.w - 4, 4);
       if (e.kind === 'snail') this.drawSnail(ctx, e);
       else if (e.kind === 'snake') this.drawSnake(ctx, e);
       else if (e.kind === 'frog') this.drawFrog(ctx, e);
@@ -1010,6 +1130,16 @@ export class AdventureStage {
     const headColor = b.phase === 1 ? '#8a6a3a' : b.phase === 2 ? '#b0452c' : '#5a4a7a';
     const cx = b.x + b.w / 2;
 
+    if (b.active && b.phase > 1) {
+      const auraColor = b.phase === 3 ? '#df5cff' : '#ef7b45';
+      ctx.fillStyle = auraColor;
+      const auraCount = b.phase === 3 ? 6 : 4;
+      for (let i = 0; i < auraCount; i++) {
+        const a = this.frame * 0.07 + i * Math.PI * 2 / auraCount;
+        ctx.fillRect(Math.round(cx + Math.cos(a) * 38) - 2, Math.round(b.y + 34 + Math.sin(a) * 34) - 2, 5, 5);
+      }
+    }
+
     // 身体
     ctx.fillStyle = b.flash ? '#fff' : '#6b4a2b';
     ctx.fillRect(b.x + 14, b.y + 34, b.w - 28, b.h - 34);
@@ -1071,17 +1201,31 @@ export class AdventureStage {
   drawPlayer(ctx) {
     const p = this.player;
     if (p.invuln > 0 && Math.floor(p.invuln / 4) % 2 === 0 && !p.board) return;
+    const walking = Math.abs(p.vx) > 0.4;
+    const walkFrame = Math.floor(p.anim / 5) % 2;
     const img = !p.onGround
       ? SPRITES.marioWildJump
-      : Math.abs(p.vx) > 0.4 && Math.floor(p.anim / 6) % 2
-        ? SPRITES.marioWildWalk
+      : walking
+        ? (walkFrame ? SPRITES.marioWildWalk : SPRITES.marioWildWalk2)
         : SPRITES.marioWildStand;
     if (!img) return;
 
     const dx = p.x + p.w / 2 - img.width / 2;
     const dy = p.y + p.h - img.height;
 
+    if (p.dead) {
+      ctx.save();
+      ctx.translate(p.x + p.w / 2, p.y + p.h / 2);
+      ctx.rotate(this.stateT * 0.12 * (p.facing || 1));
+      drawSprite(ctx, img, -img.width / 2, -img.height / 2, p.facing < 0);
+      ctx.restore();
+      return;
+    }
+
     if (p.board) {
+      ctx.fillStyle = 'rgba(255,255,255,.48)';
+      const streak = (this.frame * 3) % 18;
+      ctx.fillRect(p.x - 22 - streak, p.y + p.h - 1, 14, 2);
       ctx.fillStyle = '#e7402e';
       ctx.fillRect(p.x - 4, p.y + p.h - 4, p.w + 8, 6);
       ctx.fillStyle = '#333';
@@ -1094,10 +1238,15 @@ export class AdventureStage {
 
     if (p.fairy > 0) {
       const a = this.frame * 0.12;
-      ctx.fillStyle = 'rgba(255,240,160,.95)';
-      ctx.beginPath();
-      ctx.arc(p.x + p.w / 2 + Math.cos(a) * 20, p.y + 6 + Math.sin(a) * 8, 3, 0, Math.PI * 2);
-      ctx.fill();
+      for (let i = 0; i < 3; i++) {
+        const phase = a + i * Math.PI * 2 / 3;
+        ctx.fillStyle = i === 0 ? '#fff4a8' : 'rgba(255,240,160,.72)';
+        ctx.fillRect(
+          Math.round(p.x + p.w / 2 + Math.cos(phase) * 20) - 2,
+          Math.round(p.y + 8 + Math.sin(phase) * 10) - 2,
+          5, 5,
+        );
+      }
     }
     if (p.weapon) this.drawItemIcon(ctx, p.weapon, p.x + p.w / 2 + p.facing * 16, p.y + 16);
   }
@@ -1113,51 +1262,63 @@ export class AdventureStage {
 
   drawHUD(ctx) {
     const p = this.player;
-    ctx.fillStyle = 'rgba(0,0,0,.55)';
-    ctx.fillRect(0, 0, VIEW_W, 34);
+    const lowVital = p.vital < 4;
+    const pulse = 0.65 + Math.sin(this.frame * 0.16) * 0.2;
+
+    ctx.fillStyle = 'rgba(5,15,24,.88)';
+    ctx.fillRect(0, 0, VIEW_W, 50);
+    ctx.fillStyle = '#244354';
+    ctx.fillRect(0, 48, VIEW_W, 2);
+
     ctx.fillStyle = '#fff';
-    ctx.font = 'bold 14px monospace';
-    ctx.fillText(`SCORE ${String(this.score).padStart(6, '0')}`, 14, 22);
+    ctx.font = 'bold 13px monospace';
+    ctx.fillText(`SCORE ${String(this.score).padStart(6, '0')}`, 14, 18);
     ctx.fillStyle = '#ffd166';
-    ctx.fillText('STAGE 3', 148, 22);
+    ctx.fillText('STAGE 3', 160, 18);
 
-    // 体力槽（水果块）
-    const filled = Math.ceil(p.vital);
-    for (let i = 0; i < VITAL_MAX; i++) {
-      const x = 232 + i * 12;
-      ctx.fillStyle = i < filled ? (p.vital < 4 ? '#ff5252' : '#8fd44f') : 'rgba(255,255,255,.18)';
-      ctx.fillRect(x, 12, 9, 10);
-    }
-
-    // 生命
     ctx.fillStyle = '#fff';
-    ctx.fillText('LIFE', 390, 22);
-    ctx.fillStyle = '#ff6b9d';
-    ctx.fillText(`x${Math.max(0, this.hp)}`, 432, 22);
+    ctx.fillText('LIFE', 260, 18);
+    ctx.fillStyle = this.hp <= 1 ? '#ff6b6b' : '#ff8fbd';
+    ctx.fillText(`x${Math.max(0, this.hp)}`, 302, 18);
 
-    // 武器 / 状态
     const wLabel = p.weapon === 'fire' ? 'FIRE' : p.weapon === 'axe' ? 'AXE' : 'NONE';
-    ctx.fillStyle = p.weapon ? '#9efcff' : '#8b98a0';
-    ctx.fillText(wLabel, 476, 22);
+    ctx.fillStyle = '#a8bac4';
+    ctx.fillText('WEAPON', 350, 18);
+    ctx.fillStyle = p.weapon ? '#9efcff' : '#71828c';
+    ctx.fillText(wLabel, 414, 18);
 
     const tags = [];
     if (p.board) tags.push('BOARD');
-    if (p.fairy > 0) tags.push('FAIRY');
+    if (p.fairy > 0) tags.push(`FAIRY ${Math.ceil(p.fairy / 60)}s`);
     ctx.font = 'bold 11px monospace';
     ctx.textAlign = 'right';
     ctx.fillStyle = '#ffd166';
-    ctx.fillText(tags.join(' '), VIEW_W - 12, 21);
+    ctx.fillText(tags.join('  '), VIEW_W - 14, 18);
     ctx.textAlign = 'left';
-    ctx.font = 'bold 14px monospace';
+
+    // 体力槽（水果块）
+    ctx.fillStyle = lowVital ? `rgba(255,82,82,${pulse})` : '#a8bac4';
+    ctx.font = 'bold 10px monospace';
+    ctx.fillText('VITAL', 14, 39);
+    const filled = Math.ceil(p.vital);
+    for (let i = 0; i < VITAL_MAX; i++) {
+      const x = 62 + i * 12;
+      ctx.fillStyle = i < filled ? (lowVital ? '#ff5252' : '#8fd44f') : '#263945';
+      ctx.fillRect(x, 30, 9, 10);
+    }
+    if (lowVital) {
+      ctx.fillStyle = `rgba(255,107,107,${pulse})`;
+      ctx.fillText('LOW', 210, 39);
+    }
 
     if (this.boss && this.boss.active && !this.boss.dead) {
-      ctx.fillStyle = '#2a1420';
-      ctx.fillRect(224, 42, 320, 12);
-      ctx.fillStyle = '#c060ff';
-      ctx.fillRect(226, 44, 316 * (this.boss.hp / this.boss.maxHp), 8);
-      ctx.fillStyle = '#f0d6ff';
-      ctx.font = 'bold 11px monospace';
-      ctx.fillText('WITCH DOCTOR', 228, 68);
+      const phaseColor = this.boss.phase === 1 ? '#d9a441' : this.boss.phase === 2 ? '#ef7b45' : '#df5cff';
+      ctx.fillStyle = '#d8c8e0';
+      ctx.fillText(`WITCH DOCTOR  PHASE ${this.boss.phase}`, 270, 39);
+      ctx.fillStyle = '#26182d';
+      ctx.fillRect(444, 29, 310, 12);
+      ctx.fillStyle = phaseColor;
+      ctx.fillRect(446, 31, 306 * (this.boss.hp / this.boss.maxHp), 8);
     }
 
     if (this.banner) {
@@ -1166,11 +1327,11 @@ export class AdventureStage {
       ctx.textAlign = 'center';
       ctx.fillStyle = '#fff';
       ctx.font = 'bold 20px monospace';
-      ctx.fillText(this.banner.text, VIEW_W / 2, 96);
+      ctx.fillText(this.banner.text, VIEW_W / 2, 88);
       if (this.banner.sub) {
         ctx.font = '13px monospace';
         ctx.fillStyle = '#ffd166';
-        ctx.fillText(this.banner.sub, VIEW_W / 2, 116);
+        ctx.fillText(this.banner.sub, VIEW_W / 2, 108);
       }
       ctx.textAlign = 'left';
       ctx.globalAlpha = 1;
@@ -1196,9 +1357,21 @@ export class AdventureStage {
       ctx.fillStyle = '#ffd166';
       ctx.fillText('按 C 或 W 开始冒险', VIEW_W / 2, 330);
       ctx.textAlign = 'left';
+    } else if (this.state === 'dying') {
+      ctx.fillStyle = 'rgba(70,8,12,.44)';
+      ctx.fillRect(0, VIEW_H - 58, VIEW_W, 58);
+      ctx.textAlign = 'center';
+      ctx.fillStyle = '#ffd6d6';
+      ctx.font = 'bold 14px monospace';
+      ctx.fillText('生命 -1', VIEW_W / 2, VIEW_H - 25);
+      ctx.textAlign = 'left';
     } else if (this.state === 'cleared') {
       ctx.fillStyle = 'rgba(0,0,0,.72)';
       ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+      ctx.fillStyle = '#2f7d3e';
+      ctx.fillRect(180, 132, 408, 8);
+      ctx.fillStyle = '#58c7d8';
+      ctx.fillRect(220, 276, 328, 6);
       ctx.textAlign = 'center';
       ctx.fillStyle = '#ffd83d';
       ctx.font = 'bold 34px monospace';
@@ -1206,6 +1379,9 @@ export class AdventureStage {
       ctx.fillStyle = '#fff';
       ctx.font = '16px monospace';
       ctx.fillText(`剩余体力奖励 +${this.clearBonus || 0}`, VIEW_W / 2, 220);
+      ctx.fillStyle = '#9efcff';
+      ctx.font = 'bold 14px monospace';
+      ctx.fillText(`得分 ${String(this.score).padStart(6, '0')}`, VIEW_W / 2, 250);
       ctx.textAlign = 'left';
     } else if (this.state === 'gameover') {
       ctx.fillStyle = 'rgba(0,0,0,.78)';
@@ -1236,8 +1412,16 @@ export class AdventureStage {
       ctx.fillText(`剩余生命 ${Math.max(0, this.hp)}`, VIEW_W / 2, 276);
       ctx.fillStyle = '#fff';
       ctx.font = 'bold 16px monospace';
-      ctx.fillText('按 R 从第一关重新开始', VIEW_W / 2, 322);
+      ctx.fillText('按 W 前往 STAGE 4 马戏团 · 按 R 从第一关重新开始', VIEW_W / 2, 318);
       ctx.textAlign = 'left';
     }
+  }
+
+  drawScreenFlash(ctx) {
+    if (this.screenFlash <= 0) return;
+    ctx.globalAlpha = Math.min(0.42, this.screenFlash / 28);
+    ctx.fillStyle = this.screenFlashColor;
+    ctx.fillRect(0, 0, VIEW_W, VIEW_H);
+    ctx.globalAlpha = 1;
   }
 }

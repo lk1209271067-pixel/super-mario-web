@@ -21,6 +21,9 @@ export const JUMP_BUFFER = 6;           // 跳跃预输入缓冲
 export const START_TIME = 300;
 export const START_LIVES = 3;
 
+// 第二关空降的屏幕锚点（左上角）与角色尺寸，也用于上一关的飞行收尾。
+export const CONTRA_ENTRY = Object.freeze({ x: 80, y: 92, w: 24, h: 44 });
+
 export const SCORE = {
   COIN: 200,
   STOMP: 100,

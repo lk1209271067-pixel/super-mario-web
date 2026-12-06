@@ -1,5 +1,5 @@
 // 入口模块：初始化画布、精灵表、输入，启动固定步长主循环。
-import { Game } from './game.js';
+import { Game, parseDebugOptions } from './game.js';
 import { Input } from './input.js';
 import { initSprites } from './sprites.js';
 
@@ -11,15 +11,23 @@ initSprites();
 
 const input = new Input();
 const game = new Game(ctx, input);
-const params = new URLSearchParams(location.search);
-game.godMode = params.get('god') === '1';
-if (params.get('stage') === '2') {
+const debug = parseDebugOptions(location.search, location.hostname);
+game.godMode = debug.godMode;
+if (debug.stage === '2') {
   game.contra = new (await import('./contra.js')).ContraStage({ godMode:game.godMode });
   game.mode = 'contra';
 }
 // 直接调试第三关（冒险岛）：?stage=3
-if (params.get('stage') === '3') {
+if (debug.stage === '3') {
   game.startAdventure({ godMode: game.godMode });
+}
+// 直接调试第四关（马戏团）：?stage=4
+if (debug.stage === '4') {
+  game.startCircus({ godMode: game.godMode });
+}
+// 直接调试第五关（热血物语）：?stage=5
+if (debug.stage === '5') {
+  game.startBrawl({ godMode: game.godMode });
 }
 
 // 固定步长（60Hz）+ 解耦渲染，保证物理手感与帧率无关
